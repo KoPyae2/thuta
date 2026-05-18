@@ -217,6 +217,16 @@ fn format_timestamp(secs: u64) -> String {
 }
 
 #[tauri::command]
+pub fn read_file_content(path: &str) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))
+}
+
+#[tauri::command]
+pub fn write_file_content(path: &str, content: &str) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| format!("Failed to write file: {}", e))
+}
+
+#[tauri::command]
 pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {

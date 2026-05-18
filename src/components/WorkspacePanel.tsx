@@ -7,28 +7,30 @@ import FileTree from "./workspace/FileTree";
 function WorkspacePanel() {
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const fileTree = useWorkspaceStore((s) => s.fileTree);
   const isLoading = useWorkspaceStore((s) => s.isLoading);
   const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
   const clearSelectedNodes = useWorkspaceStore((s) => s.clearSelectedNodes);
+  const loadDirectory = useWorkspaceStore((s) => s.loadDirectory);
+  const initFsWatcher = useWorkspaceStore((s) => s.initFsWatcher);
+
+  // Initialize fs watcher once on mount (after Tauri IPC bridge is ready)
+  useEffect(() => {
+    initFsWatcher();
+  }, [initFsWatcher]);
+
+  // When the app reopens/reloads, the workspace is rehydrated from localStorage
+  // but the file tree is empty (invoke wasn't ready at rehydration time).
+  // This effect re-loads the directory once the component mounts.
+  useEffect(() => {
+    if (!activeWorkspaceId || fileTree.length > 0) return;
+    const { workspaces: ws, loadDirectory: load } = useWorkspaceStore.getState();
+    const active = ws.find((w) => w.id === activeWorkspaceId);
+    if (active) load(active.path.replace(/\\/g, "/"));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWorkspaceId]);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
-
-  // Auto-load persisted workspace on app start
-  useEffect(() => {
-    const state = useWorkspaceStore.getState();
-    if (
-      state.activeWorkspaceId &&
-      state.fileTree.length === 0 &&
-      !state.isLoading
-    ) {
-      const active = state.workspaces.find(
-        (w) => w.id === state.activeWorkspaceId
-      );
-      if (active) {
-        state.loadDirectory(active.path);
-      }
-    }
-  }, [activeWorkspaceId]);
 
   const handleTreeAreaClick = useCallback(
     (e: React.MouseEvent) => {

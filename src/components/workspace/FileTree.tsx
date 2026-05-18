@@ -15,7 +15,7 @@ export default function FileTree() {
   const openContextMenu = useWorkspaceStore((s) => s.openContextMenu);
   const rootPath = useWorkspaceStore(
     (s) =>
-      s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.path?.replace(/\\/g, "/") ?? null
+      s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.path ?? null
   );
 
   const flatNodes = useMemo(() => flattenVisibleTree(fileTree), [fileTree]);
