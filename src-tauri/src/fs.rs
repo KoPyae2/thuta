@@ -102,3 +102,145 @@ pub fn create_directory(path: &str) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| format!("Failed to create directory: {}", e))?;
     Ok(())
 }
+
+#[tauri::command]
+pub fn rename_item(old_path: &str, new_path: &str) -> Result<(), String> {
+    if !Path::new(old_path).exists() {
+        return Err(format!("Source does not exist: {}", old_path));
+    }
+    if Path::new(new_path).exists() {
+        return Err(format!("Target already exists: {}", new_path));
+    }
+    fs::rename(old_path, new_path).map_err(|e| format!("Failed to rename: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_item(path: &str, is_folder: bool) -> Result<(), String> {
+    if !Path::new(path).exists() {
+        return Err(format!("Path does not exist: {}", path));
+    }
+    if is_folder {
+        fs::remove_dir_all(path)
+            .map_err(|e| format!("Failed to delete directory: {}", e))?;
+    } else {
+        fs::remove_file(path).map_err(|e| format!("Failed to delete file: {}", e))?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest)
+        .map_err(|e| format!("Failed to create directory: {}", e))?;
+    let entries =
+        fs::read_dir(src).map_err(|e| format!("Failed to read directory: {}", e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
+        let src_path = entry.path();
+        let dest_path = dest.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dest_path)?;
+        } else {
+            fs::copy(&src_path, &dest_path)
+                .map_err(|e| format!("Failed to copy file: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn copy_item(src: &str, dest: &str) -> Result<(), String> {
+    let src_path = Path::new(src);
+    let dest_path = Path::new(dest);
+    if !src_path.exists() {
+        return Err(format!("Source does not exist: {}", src));
+    }
+    if src_path.is_dir() {
+        copy_dir_recursive(src_path, dest_path)?;
+    } else {
+        if let Some(parent) = dest_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent: {}", e))?;
+        }
+        fs::copy(src_path, dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProperties {
+    pub size: u64,
+    pub created: String,
+    pub modified: String,
+}
+
+#[tauri::command]
+pub fn get_properties(path: &str) -> Result<FileProperties, String> {
+    let meta =
+        fs::metadata(path).map_err(|e| format!("Failed to read metadata: {}", e))?;
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|t| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs())
+        })
+        .map(|s| format_timestamp(s))
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs())
+        })
+        .map(|s| format_timestamp(s))
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    Ok(FileProperties {
+        size: meta.len(),
+        created,
+        modified,
+    })
+}
+
+fn format_timestamp(secs: u64) -> String {
+    let datetime = chrono::DateTime::from_timestamp(secs as i64, 0);
+    match datetime {
+        Some(dt) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+        None => "Unknown".to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let win_path = path.replace('/', "\\");
+        std::process::Command::new("explorer")
+            .args(["/select,", &win_path])
+            .spawn()
+            .map_err(|e| format!("Failed to open explorer: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", path])
+            .spawn()
+            .map_err(|e| format!("Failed to open finder: {}", e))?;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(parent) = Path::new(path).parent() {
+            std::process::Command::new("xdg-open")
+                .arg(parent)
+                .spawn()
+                .map_err(|e| format!("Failed to open file manager: {}", e))?;
+        }
+    }
+    Ok(())
+}

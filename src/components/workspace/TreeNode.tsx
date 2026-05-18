@@ -1,20 +1,62 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, File, Folder, FolderOpen } from "lucide-react";
+import { ChevronRight, File, FileCode, FileJson, FileText, FileType, Folder, FolderOpen, Image } from "lucide-react";
 import {
   useWorkspaceStore,
   type FileNode,
-  type InlineCreateState,
+  type InlineState,
 } from "../../store/useWorkspaceStore";
 
 interface TreeNodeProps {
   node: FileNode;
   depth: number;
   selectedNodePath: string | null;
-  activeFilePath: string | null;
-  inlineCreateState: InlineCreateState | null;
+  inlineState: InlineState | null;
   onToggleFolder: (path: string) => void;
   onSelectNode: (path: string) => void;
   onSelectFile: (path: string) => void;
+  onContextMenu: (
+    e: React.MouseEvent,
+    path: string,
+    isFolder: boolean
+  ) => void;
+}
+
+function getFileIcon(name: string) {
+  const ext = name.split(".").pop()?.toLowerCase();
+  switch (ext) {
+    case "ts":
+    case "tsx":
+      return { Icon: FileType, color: "text-cyan-400" };
+    case "js":
+    case "jsx":
+      return { Icon: FileType, color: "text-yellow-400" };
+    case "json":
+      return { Icon: FileJson, color: "text-yellow-400" };
+    case "css":
+    case "scss":
+    case "less":
+      return { Icon: FileType, color: "text-blue-400" };
+    case "html":
+      return { Icon: FileCode, color: "text-orange-400" };
+    case "md":
+    case "txt":
+      return { Icon: FileText, color: "text-zinc-400" };
+    case "png":
+    case "jpg":
+    case "jpeg":
+    case "gif":
+    case "svg":
+    case "ico":
+      return { Icon: Image, color: "text-green-400" };
+    case "rs":
+      return { Icon: FileCode, color: "text-orange-400" };
+    case "toml":
+    case "yaml":
+    case "yml":
+      return { Icon: FileText, color: "text-zinc-400" };
+    default:
+      return { Icon: File, color: "text-zinc-500" };
+  }
 }
 
 export function InlineCreateInput({
@@ -24,8 +66,8 @@ export function InlineCreateInput({
   type: "file" | "folder";
   depth: number;
 }) {
-  const commitInlineCreate = useWorkspaceStore((s) => s.commitInlineCreate);
-  const cancelInlineCreate = useWorkspaceStore((s) => s.cancelInlineCreate);
+  const commitInlineState = useWorkspaceStore((s) => s.commitInlineState);
+  const cancelInlineState = useWorkspaceStore((s) => s.cancelInlineState);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState("");
@@ -38,15 +80,15 @@ export function InlineCreateInput({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && value.trim() && !committing) {
       setCommitting(true);
-      commitInlineCreate(value.trim());
+      commitInlineState(value.trim());
     } else if (e.key === "Escape") {
-      cancelInlineCreate();
+      cancelInlineState();
     }
   };
 
   const handleBlur = () => {
     if (!committing) {
-      cancelInlineCreate();
+      cancelInlineState();
     }
   };
 
@@ -84,44 +126,128 @@ export function InlineCreateInput({
   );
 }
 
+function InlineRenameInput({
+  currentName,
+  depth,
+}: {
+  currentName: string;
+  depth: number;
+}) {
+  const commitInlineState = useWorkspaceStore((s) => s.commitInlineState);
+  const cancelInlineState = useWorkspaceStore((s) => s.cancelInlineState);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState(currentName);
+  const [committing, setCommitting] = useState(false);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && value.trim() && !committing) {
+      setCommitting(true);
+      commitInlineState(value.trim());
+    } else if (e.key === "Escape") {
+      cancelInlineState();
+    }
+  };
+
+  const handleBlur = () => {
+    if (!committing) {
+      cancelInlineState();
+    }
+  };
+
+  const paddingLeft = depth * 16 + 8 + 14 + 2 + 16 + 6;
+
+  return (
+    <div
+      className="flex items-center h-7 bg-blue-900/40"
+      style={{ paddingLeft: `${paddingLeft}px` }}
+    >
+      <input
+        ref={inputRef}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={handleKeyDown}
+        onBlur={handleBlur}
+        className="flex-1 bg-zinc-800/60 text-sm text-zinc-200 outline-none border border-blue-500/50 rounded-sm px-2 py-px mr-3"
+        spellCheck={false}
+      />
+    </div>
+  );
+}
+
 const TreeNode = memo(function TreeNode({
   node,
   depth,
   selectedNodePath,
-  activeFilePath,
-  inlineCreateState,
+  inlineState,
   onToggleFolder,
   onSelectNode,
   onSelectFile,
+  onContextMenu,
 }: TreeNodeProps) {
-  const handleClick = useCallback(() => {
-    onSelectNode(node.path);
-    if (node.isDir) {
-      onToggleFolder(node.path);
-    } else {
-      onSelectFile(node.path);
-    }
-  }, [node.isDir, node.path, onSelectNode, onToggleFolder, onSelectFile]);
+  const handleClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      onSelectNode(node.path);
+      if (node.isDir) {
+        onToggleFolder(node.path);
+      } else {
+        onSelectFile(node.path);
+      }
+    },
+    [node.isDir, node.path, onSelectNode, onToggleFolder, onSelectFile]
+  );
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onSelectNode(node.path);
+      onContextMenu(e, node.path, node.isDir);
+    },
+    [node.isDir, node.path, onSelectNode, onContextMenu]
+  );
 
   const isSelected = selectedNodePath === node.path;
-  const isActive = activeFilePath === node.path;
+  const isRenaming =
+    inlineState?.type === "rename" && inlineState.targetPath === node.path;
+  const isCreateParent =
+    inlineState &&
+    inlineState.type !== "rename" &&
+    inlineState.targetPath === node.path;
+
   const paddingLeft = depth * 16 + 8;
+
+  if (isRenaming) {
+    return (
+      <InlineRenameInput currentName={node.name} depth={depth} />
+    );
+  }
+
+  const fileIcon = node.isDir ? null : getFileIcon(node.name);
+  const { Icon: FolderIcon = Folder } = node.isDir
+    ? { Icon: node.expanded ? FolderOpen : Folder }
+    : {};
 
   return (
     <div>
       <div
-        className={`flex items-center h-7 cursor-pointer text-sm select-none ${
+        className={`flex items-center h-7 cursor-pointer text-[13px] select-none ${
           isSelected
-            ? "bg-blue-900/40 text-white"
-            : isActive
-              ? "bg-zinc-700 text-white"
-              : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
+            ? "bg-blue-500/20 text-white border-l-2 border-blue-500"
+            : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
         }`}
         style={{ paddingLeft: `${paddingLeft}px` }}
         onClick={handleClick}
+        onContextMenu={handleContextMenu}
         role="treeitem"
         aria-expanded={node.isDir ? node.expanded : undefined}
-        aria-selected={isSelected || isActive}
+        aria-selected={isSelected}
       >
         {node.isDir ? (
           <ChevronRight
@@ -135,19 +261,17 @@ const TreeNode = memo(function TreeNode({
           <span className="w-[14px] mr-0.5" />
         )}
         {node.isDir ? (
-          node.expanded ? (
-            <FolderOpen
-              size={16}
-              className="mr-1.5 text-amber-400/80 shrink-0"
-              strokeWidth={1.5}
-            />
-          ) : (
-            <Folder
-              size={16}
-              className="mr-1.5 text-amber-400/80 shrink-0"
-              strokeWidth={1.5}
-            />
-          )
+          <FolderIcon
+            size={16}
+            className="mr-1.5 text-amber-400/80 shrink-0"
+            strokeWidth={1.5}
+          />
+        ) : fileIcon ? (
+          <fileIcon.Icon
+            size={16}
+            className={`mr-1.5 shrink-0 ${fileIcon.color}`}
+            strokeWidth={1.5}
+          />
         ) : (
           <File
             size={16}
@@ -160,9 +284,11 @@ const TreeNode = memo(function TreeNode({
 
       {node.isDir && node.expanded && (
         <div>
-          {inlineCreateState?.parentPath === node.path && (
+          {isCreateParent && (
             <InlineCreateInput
-              type={inlineCreateState.type}
+              type={
+                inlineState!.type === "create_file" ? "file" : "folder"
+              }
               depth={depth + 1}
             />
           )}
@@ -174,17 +300,17 @@ const TreeNode = memo(function TreeNode({
                 node={child}
                 depth={depth + 1}
                 selectedNodePath={selectedNodePath}
-                activeFilePath={activeFilePath}
-                inlineCreateState={inlineCreateState}
+                inlineState={inlineState}
                 onToggleFolder={onToggleFolder}
                 onSelectNode={onSelectNode}
                 onSelectFile={onSelectFile}
+                onContextMenu={onContextMenu}
               />
             ))}
           {(!node.children || node.children.length === 0) &&
-            inlineCreateState?.parentPath !== node.path && (
+            !isCreateParent && (
               <div
-                className="text-xs text-zinc-600 py-0.5 select-none italic"
+                className="text-[11px] text-zinc-600 py-0.5 select-none"
                 style={{ paddingLeft: `${paddingLeft + 30}px` }}
               >
                 empty folder

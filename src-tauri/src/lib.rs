@@ -1,6 +1,9 @@
 mod fs;
 
-use fs::{create_directory, create_file, get_file_tree, open_workspace};
+use fs::{
+    copy_item, create_directory, create_file, delete_item, get_file_tree,
+    get_properties, open_workspace, rename_item, reveal_in_explorer,
+};
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -19,7 +22,12 @@ pub fn run() {
             open_workspace,
             get_file_tree,
             create_file,
-            create_directory
+            create_directory,
+            rename_item,
+            delete_item,
+            copy_item,
+            get_properties,
+            reveal_in_explorer
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

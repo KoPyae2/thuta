@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import ExplorerHeader from "./workspace/ExplorerHeader";
@@ -9,6 +9,7 @@ function WorkspacePanel() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const isLoading = useWorkspaceStore((s) => s.isLoading);
   const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
+  const clearSelectedNode = useWorkspaceStore((s) => s.clearSelectedNode);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
 
@@ -29,6 +30,15 @@ function WorkspacePanel() {
     }
   }, [activeWorkspaceId]);
 
+  const handleTreeAreaClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (e.target === e.currentTarget) {
+        clearSelectedNode();
+      }
+    },
+    [clearSelectedNode]
+  );
+
   return (
     <div className="h-full bg-zinc-900 flex flex-col">
       <ExplorerHeader />
@@ -46,7 +56,10 @@ function WorkspacePanel() {
           </button>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto hide-scrollbar">
+        <div
+          className="flex-1 overflow-y-auto hide-scrollbar"
+          onClick={handleTreeAreaClick}
+        >
           {isLoading ? (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-600">
               <Loader2

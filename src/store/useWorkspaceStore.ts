@@ -17,9 +17,22 @@ export interface WorkspaceEntry {
   path: string;
 }
 
-export interface InlineCreateState {
-  type: "file" | "folder";
-  parentPath: string;
+export interface InlineState {
+  type: "create_file" | "create_folder" | "rename";
+  targetPath: string;
+  currentName?: string;
+}
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  path: string;
+  isFolder: boolean;
+}
+
+export interface ClipboardState {
+  path: string;
+  isFolder: boolean;
 }
 
 interface WorkspaceState {
@@ -28,7 +41,9 @@ interface WorkspaceState {
   fileTree: FileNode[];
   activeFilePath: string | null;
   selectedNodePath: string | null;
-  inlineCreateState: InlineCreateState | null;
+  inlineState: InlineState | null;
+  contextMenu: ContextMenuState | null;
+  clipboard: ClipboardState | null;
   isLoading: boolean;
   error: string | null;
 
@@ -39,12 +54,17 @@ interface WorkspaceState {
   loadDirectory: (path: string) => Promise<void>;
   toggleFolder: (path: string) => Promise<void>;
   setSelectedNode: (path: string) => void;
+  clearSelectedNode: () => void;
   selectFile: (path: string) => void;
   refreshWorkspace: () => Promise<void>;
   collapseAll: () => void;
   startInlineCreate: (type: "file" | "folder") => Promise<void>;
-  cancelInlineCreate: () => void;
-  commitInlineCreate: (name: string) => Promise<void>;
+  startInlineRename: (path: string, currentName: string) => void;
+  cancelInlineState: () => void;
+  commitInlineState: (name: string) => Promise<void>;
+  openContextMenu: (payload: ContextMenuState) => void;
+  closeContextMenu: () => void;
+  setClipboard: (payload: ClipboardState | null) => void;
 }
 
 function findNodeInTree(
@@ -98,10 +118,21 @@ function mergeTreePreservingState(
     return {
       ...newNode,
       expanded: oldNode.expanded,
-      loaded: oldNode.loaded,
-      children: oldNode.children,
     };
   });
+}
+
+function collectExpandedPaths(nodes: FileNode[]): string[] {
+  const paths: string[] = [];
+  for (const node of nodes) {
+    if (node.isDir && node.expanded) {
+      paths.push(node.path);
+      if (node.children) {
+        paths.push(...collectExpandedPaths(node.children));
+      }
+    }
+  }
+  return paths;
 }
 
 function generateId(): string {
@@ -111,7 +142,12 @@ function generateId(): string {
 function getActivePath(state: WorkspaceState): string | null {
   if (!state.activeWorkspaceId) return null;
   const active = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-  return active?.path ?? null;
+  return active?.path?.replace(/\\/g, "/") ?? null;
+}
+
+function dirname(p: string): string {
+  const idx = p.lastIndexOf("/");
+  return idx === -1 ? p : p.substring(0, idx);
 }
 
 export const useWorkspaceStore = create<WorkspaceState>()(
@@ -122,7 +158,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       fileTree: [],
       activeFilePath: null,
       selectedNodePath: null,
-      inlineCreateState: null,
+      inlineState: null,
+      contextMenu: null,
+      clipboard: null,
       isLoading: false,
       error: null,
 
@@ -137,7 +175,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       },
 
       addWorkspace: (path: string) => {
-        const existing = get().workspaces.find((w) => w.path === path);
+        const normalized = path.replace(/\\/g, "/");
+        const existing = get().workspaces.find((w) => w.path === normalized);
         if (existing) {
           get().switchWorkspace(existing.id);
           return;
@@ -147,17 +186,18 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         const id = generateId();
 
         set((state) => ({
-          workspaces: [...state.workspaces, { id, name, path }],
+          workspaces: [...state.workspaces, { id, name, path: normalized }],
           activeWorkspaceId: id,
           fileTree: [],
           activeFilePath: null,
           selectedNodePath: null,
-          inlineCreateState: null,
+          inlineState: null,
+          contextMenu: null,
           isLoading: true,
           error: null,
         }));
 
-        get().loadDirectory(path);
+        get().loadDirectory(normalized);
       },
 
       switchWorkspace: async (id: string) => {
@@ -169,7 +209,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           fileTree: [],
           activeFilePath: null,
           selectedNodePath: null,
-          inlineCreateState: null,
+          inlineState: null,
+          contextMenu: null,
           isLoading: true,
           error: null,
         });
@@ -191,7 +232,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             fileTree: nextActive ? state.fileTree : [],
             activeFilePath: nextActive ? state.activeFilePath : null,
             selectedNodePath: nextActive ? state.selectedNodePath : null,
-            inlineCreateState: null,
+            inlineState: null,
+            contextMenu: null,
           };
         });
 
@@ -253,6 +295,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         set({ selectedNodePath: path });
       },
 
+      clearSelectedNode: () => {
+        set({ selectedNodePath: null });
+      },
+
       selectFile: (path: string) => {
         set({ activeFilePath: path });
       },
@@ -261,15 +307,24 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         const activePath = getActivePath(get());
         if (!activePath) return;
 
+        const expandedPaths = collectExpandedPaths(get().fileTree);
+
         set({ isLoading: true, error: null });
         await get().loadDirectory(activePath);
+
+        for (const path of expandedPaths) {
+          await get().loadDirectory(path);
+        }
+
+        set({ isLoading: false });
       },
 
       collapseAll: () => {
         set((state) => ({
           fileTree: collapseAllNodes(state.fileTree),
           selectedNodePath: null,
-          inlineCreateState: null,
+          inlineState: null,
+          contextMenu: null,
         }));
       },
 
@@ -293,10 +348,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           if (node?.isDir) {
             parentPath = selectedNodePath;
           } else {
-            parentPath = selectedNodePath.substring(
-              0,
-              selectedNodePath.lastIndexOf("/")
-            );
+            parentPath = dirname(selectedNodePath);
           }
         } else {
           parentPath = rootPath;
@@ -306,50 +358,93 @@ export const useWorkspaceStore = create<WorkspaceState>()(
 
         // Ensure parent folder is loaded and expanded (unless it's the root)
         if (parentPath !== rootPath) {
-          const parentNode = findNodeInTree(
-            get().fileTree,
-            parentPath
-          );
+          const parentNode = findNodeInTree(get().fileTree, parentPath);
           if (parentNode && parentNode.isDir) {
             if (!parentNode.loaded) {
               await get().loadDirectory(parentPath);
             }
             set((state) => ({
-              fileTree: updateNodeInTree(
-                state.fileTree,
-                parentPath,
-                (n) => ({ ...n, expanded: true })
-              ),
+              fileTree: updateNodeInTree(state.fileTree, parentPath, (n) => ({
+                ...n,
+                expanded: true,
+              })),
             }));
           }
         }
 
-        set({ inlineCreateState: { type, parentPath } });
+        set({
+          inlineState: {
+            type: type === "file" ? "create_file" : "create_folder",
+            targetPath: parentPath,
+          },
+          contextMenu: null,
+        });
       },
 
-      cancelInlineCreate: () => {
-        set({ inlineCreateState: null });
+      startInlineRename: (path: string, currentName: string) => {
+        set({
+          inlineState: {
+            type: "rename",
+            targetPath: path,
+            currentName,
+          },
+          contextMenu: null,
+        });
       },
 
-      commitInlineCreate: async (name: string) => {
-        const { inlineCreateState } = get();
-        if (!inlineCreateState) return;
+      cancelInlineState: () => {
+        set({ inlineState: null });
+      },
 
-        const { type, parentPath } = inlineCreateState;
-        const fullPath = `${parentPath}/${name}`;
+      commitInlineState: async (name: string) => {
+        const { inlineState } = get();
+        if (!inlineState) return;
+
+        const { type, targetPath } = inlineState;
 
         try {
-          if (type === "file") {
-            await invoke("create_file", { path: fullPath });
-          } else {
-            await invoke("create_directory", { path: fullPath });
+          if (type === "create_file") {
+            await invoke("create_file", { path: `${targetPath}/${name}` });
+          } else if (type === "create_folder") {
+            await invoke("create_directory", { path: `${targetPath}/${name}` });
+          } else if (type === "rename") {
+            const parentDir = dirname(targetPath);
+            const newPath = `${parentDir}/${name}`;
+            await invoke("rename_item", { oldPath: targetPath, newPath });
           }
-          await get().loadDirectory(parentPath);
+
+          // Reload the relevant directory
+          const reloadPath =
+            type === "rename" ? dirname(targetPath) : targetPath;
+          await get().loadDirectory(reloadPath);
+
+          // If we renamed the active file, update its path
+          if (type === "rename" && get().activeFilePath === targetPath) {
+            const parentDir = dirname(targetPath);
+            set({ activeFilePath: `${parentDir}/${name}` });
+          }
+          // If we renamed the selected node, update its path
+          if (type === "rename" && get().selectedNodePath === targetPath) {
+            const parentDir = dirname(targetPath);
+            set({ selectedNodePath: `${parentDir}/${name}` });
+          }
         } catch (e) {
           alert(String(e));
         } finally {
-          set({ inlineCreateState: null });
+          set({ inlineState: null });
         }
+      },
+
+      openContextMenu: (payload: ContextMenuState) => {
+        set({ contextMenu: payload });
+      },
+
+      closeContextMenu: () => {
+        set({ contextMenu: null });
+      },
+
+      setClipboard: (payload: ClipboardState | null) => {
+        set({ clipboard: payload });
       },
     }),
     {
