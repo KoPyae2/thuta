@@ -7,7 +7,9 @@ import {
   FoldVertical,
   Plus,
   RefreshCw,
+  X,
 } from "lucide-react";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { useWorkspaceStore } from "../../store/useWorkspaceStore";
 
 export default function ExplorerHeader() {
@@ -18,6 +20,7 @@ export default function ExplorerHeader() {
   const refreshWorkspace = useWorkspaceStore((s) => s.refreshWorkspace);
   const collapseAll = useWorkspaceStore((s) => s.collapseAll);
   const startInlineCreate = useWorkspaceStore((s) => s.startInlineCreate);
+  const removeWorkspace = useWorkspaceStore((s) => s.removeWorkspace);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -54,6 +57,20 @@ export default function ExplorerHeader() {
     setMenuOpen(false);
     await selectWorkspace();
   }, [selectWorkspace]);
+
+  const handleRemoveWorkspace = useCallback(async (e: React.MouseEvent, id: string, name: string) => {
+    e.stopPropagation(); // prevent triggering the handleSwitch
+    const confirmed = await confirm(`Are you sure you want to remove the workspace "${name}"?`, {
+      title: "Remove Workspace",
+      kind: "warning",
+    });
+    if (confirmed) {
+      removeWorkspace(id);
+      if (id === activeWorkspaceId) {
+        setMenuOpen(false);
+      }
+    }
+  }, [removeWorkspace, activeWorkspaceId]);
 
   const handleNewFile = useCallback(() => {
     startInlineCreate("file");
@@ -128,20 +145,33 @@ export default function ExplorerHeader() {
               className="absolute left-2 right-2 top-full z-50 mt-0.5 py-1 bg-zinc-800 border border-zinc-700 rounded-md shadow-xl shadow-black/40 overflow-hidden"
             >
               {workspaces.map((w) => (
-                <button
+                <div
                   key={w.id}
-                  onClick={() => handleSwitch(w.id)}
-                  className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left transition-colors ${
+                  className={`w-full flex items-center group transition-colors ${
                     w.id === activeWorkspaceId
                       ? "text-blue-400 bg-blue-500/10"
                       : "text-zinc-300 hover:bg-zinc-700/70"
                   }`}
                 >
-                  <span className="truncate flex-1">{w.name}</span>
-                  {w.id === activeWorkspaceId && (
-                    <Check size={12} className="shrink-0" strokeWidth={2} />
-                  )}
-                </button>
+                  <button
+                    onClick={() => handleSwitch(w.id)}
+                    className="flex-1 flex items-center gap-2 px-3 py-1.5 text-xs text-left overflow-hidden"
+                  >
+                    <span className="truncate flex-1">{w.name}</span>
+                    {w.id === activeWorkspaceId && (
+                      <Check size={12} className="shrink-0" strokeWidth={2} />
+                    )}
+                  </button>
+                  <button
+                    onClick={(e) => handleRemoveWorkspace(e, w.id, w.name)}
+                    className={`p-1.5 mr-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all ${
+                      w.id === activeWorkspaceId ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                    }`}
+                    title="Remove Workspace"
+                  >
+                    <X size={14} strokeWidth={2} />
+                  </button>
+                </div>
               ))}
               <div className="mx-2 my-1 border-t border-zinc-700" />
               <button
