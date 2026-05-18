@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 // CSS imported globally in main.tsx — do NOT import again here
-import type { TerminalType } from "../../store/useTerminalStore";
+import { useTerminalStore, type TerminalType } from "../../store/useTerminalStore";
 
 // ─── VS Code–style dark theme ─────────────────────────────────────────────────
 
@@ -42,13 +42,24 @@ const AGENT_COMMANDS: Partial<Record<TerminalType, string>> = {
 
 interface Props {
   id: string;
+  wsId: string;
   terminalType: TerminalType;
   accentColor?: string;
   cwd: string | null;
   sessionId?: string;
+  hasStarted: boolean;
 }
 
-export default function TerminalInstance({ id, terminalType, accentColor, cwd, sessionId }: Props) {
+export default function TerminalInstance({
+  id,
+  wsId,
+  terminalType,
+  accentColor,
+  cwd,
+  sessionId,
+  hasStarted,
+}: Props) {
+  const markAsStarted = useTerminalStore((s) => s.markTerminalAsStarted);
   // containerRef: the element xterm.open() mounts into AND ResizeObserver watches.
   // It must be the SAME element — if we observe one div but xterm renders into
   // another, the measured size and the canvas size will diverge on every resize.
@@ -104,18 +115,58 @@ export default function TerminalInstance({ id, terminalType, accentColor, cwd, s
 
       unlistenFn = fn;
 
-      // ── 3. Fit THEN spawn — so PTY gets correct initial dimensions ────
+      // ── 3. Fit THEN restore or spawn ──────────────────────────────────────
       requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!termRef.current) return;
         try { fitAddon.fit(); } catch { /* unmount race */ }
         term.focus();
 
         const cols = Math.max(term.cols, 1);
         const rows = Math.max(term.rows, 1);
 
-        invoke("spawn_terminal", { id, cwd: cwd ?? null, cols, rows })
-          .catch((err: unknown) => {
+        const spawnAndStartAgent = async () => {
+          try {
+            await invoke("spawn_terminal", { id, cwd: cwd ?? null, cols, rows });
+            
+            // Auto-inject agent command if needed
+            if (agentCmd && !agentCmdSent.current) {
+              agentCmdSent.current = true;
+              
+              let cmd = agentCmd;
+              if (sessionId && sessionId.trim() !== "") {
+                cmd += ` --session ${sessionId.trim()}`;
+              }
+              
+              setTimeout(async () => {
+                await invoke("write_to_pty", { id, data: cmd + "\r" }).catch(() => {});
+                markAsStarted(wsId, id);
+              }, 300);
+            }
+          } catch (err) {
             term.writeln(`\r\n\x1b[31m[thuta] spawn error: ${err}\x1b[0m\r\n`);
-          });
+          }
+        };
+
+        const initializeTerminal = async () => {
+          if (hasStarted) {
+            try {
+              // Attempt to fetch history from Rust
+              const history = await invoke<string>("get_pty_buffer", { id });
+              if (!mounted) return;
+              if (history.length > 0) term.write(history);
+              await invoke("resize_pty", { id, cols, rows });
+            } catch (error) {
+              // Rust threw an error (PTY_NOT_FOUND). This means the app was cold-booted!
+              console.warn(`[thuta] PTY not found for ${id}, respawning...`);
+              if (mounted) await spawnAndStartAgent();
+            }
+          } else {
+            // First time creation or reset
+            await spawnAndStartAgent();
+          }
+        };
+
+        initializeTerminal();
       }));
     });
 
@@ -130,25 +181,10 @@ export default function TerminalInstance({ id, terminalType, accentColor, cwd, s
     // injected extra bytes — writing separately keeps the ANSI parser clean.
     const drainLoop = () => {
       if (dataQueue.current.length > 0) {
-        const chunks = dataQueue.current;
+        const chunk = dataQueue.current.join("");
         dataQueue.current = [];
-
-        for (const chunk of chunks) {
+        if (termRef.current) {
           term.write(chunk);
-        }
-
-        // Auto-inject agent command on first shell output
-        if (agentCmd && !agentCmdSent.current) {
-          agentCmdSent.current = true;
-          
-          let cmd = agentCmd;
-          if (sessionId && sessionId.trim() !== "") {
-            cmd += ` --session ${sessionId.trim()}`;
-          }
-          
-          setTimeout(() => {
-            invoke("write_to_pty", { id, data: cmd + "\r" }).catch(() => {});
-          }, 300);
         }
       }
       rafRef.current = requestAnimationFrame(drainLoop);
@@ -189,7 +225,9 @@ export default function TerminalInstance({ id, terminalType, accentColor, cwd, s
       termRef.current   = null;
       fitRef.current    = null;
       dataQueue.current = [];
-      invoke("kill_terminal", { id }).catch(() => {});
+      // DO NOT invoke("kill_terminal") here!
+      // The user wants terminals to run in the background when switching workspaces.
+      // Explicit kill happens only via closeTerminal in useTerminalStore.
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);

@@ -6,7 +6,7 @@ use fs::{
     get_properties, open_workspace, read_file_content, rename_item,
     reveal_in_explorer, write_file_content,
 };
-use pty::{kill_terminal, resize_pty, spawn_terminal, write_to_pty, PtyManager};
+use pty::{get_pty_buffer, kill_terminal, resize_pty, spawn_terminal, write_to_pty, PtyManager};
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -38,6 +38,7 @@ pub fn run() {
             write_file_content,
             // PTY
             spawn_terminal,
+            get_pty_buffer,
             write_to_pty,
             resize_pty,
             kill_terminal

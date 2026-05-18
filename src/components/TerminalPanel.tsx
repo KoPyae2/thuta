@@ -83,6 +83,9 @@ function SettingsDialog({
 
   const handleDelete = () => {
     closeTerminal(wsId, terminal.id);
+    import("@tauri-apps/api/core").then(({ invoke }) => {
+      invoke("kill_terminal", { id: terminal.id }).catch(() => {});
+    });
     onClose();
   };
 
@@ -375,10 +378,12 @@ function Pane({ terminal, wsId, workspacePath }: {
         {/* Live xterm.js instance */}
         <TerminalInstance
           id={terminal.id}
+          wsId={wsId}
           terminalType={terminal.type}
           accentColor={terminal.color}
           cwd={workspacePath}
           sessionId={terminal.sessionId}
+          hasStarted={terminal.hasStarted}
         />
       </div>
 

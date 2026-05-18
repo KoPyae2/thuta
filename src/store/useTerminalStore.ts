@@ -17,6 +17,7 @@ export interface TerminalEntry {
   title: string;      // display name — user-editable
   sessionId: string;  // user-defined session label
   color: string;      // accent color — user-editable, defaults to type color
+  hasStarted: boolean; // true if startup command has been injected
 }
 
 export const MAX_TERMINALS = 9;
@@ -68,6 +69,7 @@ interface TerminalState {
 
   addTerminal: (wsId: string, type: TerminalType) => void;
   closeTerminal: (wsId: string, id: string) => void;
+  markTerminalAsStarted: (wsId: string, id: string) => void;
   updateTerminal: (wsId: string, id: string, updates: TerminalUpdates) => void;
 }
 
@@ -87,6 +89,7 @@ export const useTerminalStore = create<TerminalState>()(
           title: buildTitle(type, slice.terminals),
           sessionId: "",
           color: TERMINAL_COLORS[type],
+          hasStarted: false,
         };
 
         set((state) => ({
@@ -111,6 +114,24 @@ export const useTerminalStore = create<TerminalState>()(
             [wsId]: { terminals: remaining },
           },
         }));
+      },
+
+      markTerminalAsStarted: (wsId, id) => {
+        set((state) => {
+          const slice = state.byWorkspace[wsId];
+          if (!slice) return state;
+          return {
+            byWorkspace: {
+              ...state.byWorkspace,
+              [wsId]: {
+                ...slice,
+                terminals: slice.terminals.map((t) =>
+                  t.id === id ? { ...t, hasStarted: true } : t
+                ),
+              },
+            },
+          };
+        });
       },
 
       updateTerminal: (wsId, id, updates) => {

@@ -1,16 +1,23 @@
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{CommandBuilder, PtySize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{Read, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+// ─── How much scrollback to keep in Rust (bytes) ─────────────────────────────
+// 256 KB is enough for ~2000 typical terminal lines and negligible in RAM.
+const MAX_BUFFER_BYTES: usize = 256 * 1024;
 
 // ─── Session record stored per terminal ID ────────────────────────────────────
 
 pub struct PtySession {
     pub writer: Box<dyn Write + Send>,
     pub master: Box<dyn portable_pty::MasterPty + Send>,
+    /// Rolling scrollback buffer — fed from the reader thread.
+    /// Shared with the reader thread via Arc<Mutex<…>>.
+    pub buffer: Arc<Mutex<VecDeque<u8>>>,
 }
 
 // ─── Managed state ────────────────────────────────────────────────────────────
@@ -45,7 +52,9 @@ fn default_shell() -> CommandBuilder {
 // ─── Commands ────────────────────────────────────────────────────────────────
 
 /// Spawn a shell starting at `cwd` (the workspace path).
-/// The reader thread emits `terminal:data:<id>` events with PTY output.
+/// The reader thread emits `terminal:data:<id>` events with PTY output
+/// AND stores output into a rolling scrollback buffer so the frontend can
+/// restore history when a terminal panel remounts after a workspace switch.
 #[tauri::command]
 pub fn spawn_terminal(
     id: String,
@@ -63,20 +72,16 @@ pub fn spawn_terminal(
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
 
-    // Build shell command with optional working directory
     let mut cmd = default_shell();
     if let Some(ref dir) = cwd {
         cmd.cwd(dir);
     }
-
-
 
     let mut child = pair
         .slave
         .spawn_command(cmd)
         .map_err(|e| format!("spawn failed: {e}"))?;
 
-    // Drop slave before reading master to avoid blocking on some platforms
     drop(pair.slave);
 
     let writer = pair
@@ -89,10 +94,16 @@ pub fn spawn_terminal(
         .try_clone_reader()
         .map_err(|e| format!("clone_reader failed: {e}"))?;
 
-    let event_id = id.clone();
+    // Shared rolling scrollback buffer (reader thread writes, commands read)
+    let buffer: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let reader_buf = Arc::clone(&buffer);
+
+    let event_id   = id.clone();
     let app_handle = app.clone();
 
-    // Background reader thread → Tauri events
+    // Background reader thread — emits Tauri events AND fills scrollback buffer.
+    // This thread keeps running regardless of whether the frontend is currently
+    // rendering this terminal (workspace switch just hides the UI, not the PTY).
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
@@ -100,8 +111,19 @@ pub fn spawn_terminal(
                 Ok(0) => break,
                 Ok(n) => {
                     let data = String::from_utf8_lossy(&buf[..n]).to_string();
+
+                    // 1. Emit to any active frontend listeners
                     let event = format!("terminal:data:{}", event_id);
-                    let _ = app_handle.emit(&event, data);
+                    let _ = app_handle.emit(&event, &data);
+
+                    // 2. Append to the rolling scrollback buffer
+                    if let Ok(mut rb) = reader_buf.lock() {
+                        rb.extend(data.as_bytes());
+                        // Trim front if we exceed the cap
+                        while rb.len() > MAX_BUFFER_BYTES {
+                            rb.pop_front();
+                        }
+                    }
                 }
                 Err(_) => break,
             }
@@ -111,9 +133,24 @@ pub fn spawn_terminal(
 
     let state = app.state::<PtyManager>();
     let mut map = state.0.lock().unwrap();
-    map.insert(id, PtySession { writer, master: pair.master });
+    map.insert(id, PtySession { writer, master: pair.master, buffer });
 
     Ok(())
+}
+
+/// Return the full scrollback buffer for a terminal as a UTF-8 string.
+/// Returns an error if the PTY does not exist, so the frontend knows it needs to respawn it.
+#[tauri::command]
+pub fn get_pty_buffer(id: String, app: AppHandle) -> Result<String, String> {
+    let state = app.state::<PtyManager>();
+    let map   = state.0.lock().unwrap();
+    if let Some(session) = map.get(&id) {
+        let rb   = session.buffer.lock().unwrap();
+        let bytes: Vec<u8> = rb.iter().copied().collect();
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    } else {
+        Err("PTY_NOT_FOUND".to_string())
+    }
 }
 
 /// Send user keystrokes / paste data to the PTY.
@@ -135,8 +172,6 @@ pub fn write_to_pty(id: String, data: String, app: AppHandle) -> Result<(), Stri
 /// Resize the PTY — called only from xterm's onResize callback.
 #[tauri::command]
 pub fn resize_pty(id: String, cols: u16, rows: u16, app: AppHandle) -> Result<(), String> {
-    // Guard: a zero-dimension resize (from fitAddon firing before layout
-    // commits) would corrupt the PTY line discipline on some platforms.
     if cols == 0 || rows == 0 {
         return Ok(());
     }
@@ -151,7 +186,9 @@ pub fn resize_pty(id: String, cols: u16, rows: u16, app: AppHandle) -> Result<()
     }
 }
 
-/// Kill and remove a PTY session (called when a terminal pane is closed).
+/// Kill and remove a PTY session.
+/// Called ONLY when the user explicitly closes a terminal pane — NOT on
+/// workspace switches (those just hide the panel, they don't kill the PTY).
 #[tauri::command]
 pub fn kill_terminal(id: String, app: AppHandle) -> Result<(), String> {
     let state = app.state::<PtyManager>();
