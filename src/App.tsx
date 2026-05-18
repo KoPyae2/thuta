@@ -7,7 +7,7 @@ function App() {
   return (
     <div className="flex flex-col h-screen">
       <Group orientation="horizontal" className="flex-1">
-        <Panel defaultSize="20%" minSize="15%">
+        <Panel defaultSize="20%" minSize="10%">
           <WorkspacePanel />
         </Panel>
         {/* <Separator className="w-1 bg-zinc-700 hover:bg-blue-500 transition-colors" /> */}

@@ -11,7 +11,6 @@ function WorkspacePanel() {
   const isLoading = useWorkspaceStore((s) => s.isLoading);
   const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
   const clearSelectedNodes = useWorkspaceStore((s) => s.clearSelectedNodes);
-  const loadDirectory = useWorkspaceStore((s) => s.loadDirectory);
   const initFsWatcher = useWorkspaceStore((s) => s.initFsWatcher);
 
   // Initialize fs watcher once on mount (after Tauri IPC bridge is ready)

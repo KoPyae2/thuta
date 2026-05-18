@@ -3,7 +3,6 @@ import { Plus, X, ChevronDown, Terminal, MoreVertical, Trash2 } from "lucide-rea
 import {
   useTerminalStore,
   TERMINAL_LABELS,
-  TERMINAL_COLORS,
   TERMINAL_TYPES,
   MAX_TERMINALS,
   EMPTY_SLICE,
