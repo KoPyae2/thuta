@@ -14,10 +14,12 @@ import { useWorkspaceStore } from "../../store/useWorkspaceStore";
 export default function ContextMenu() {
   const contextMenu = useWorkspaceStore((s) => s.contextMenu);
   const clipboard = useWorkspaceStore((s) => s.clipboard);
+  const selectedNodePaths = useWorkspaceStore((s) => s.selectedNodePaths);
   const closeContextMenu = useWorkspaceStore((s) => s.closeContextMenu);
   const startInlineRename = useWorkspaceStore((s) => s.startInlineRename);
   const setClipboard = useWorkspaceStore((s) => s.setClipboard);
   const loadDirectory = useWorkspaceStore((s) => s.loadDirectory);
+  const deleteSelectedItems = useWorkspaceStore((s) => s.deleteSelectedItems);
 
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -43,6 +45,7 @@ export default function ContextMenu() {
 
   const { x, y, path, isFolder } = contextMenu;
   const itemName = path.split("/").pop() || path;
+  const multiSelect = selectedNodePaths.length > 1;
 
   const handleCopy = () => {
     setClipboard({ path, isFolder });
@@ -70,15 +73,20 @@ export default function ContextMenu() {
   };
 
   const handleDelete = async () => {
-    const ok = await confirm(
-      `Are you sure you want to delete "${itemName}"?`,
-      { title: "Delete", kind: "warning" }
-    );
+    const count = selectedNodePaths.length;
+    const label = multiSelect
+      ? `Are you sure you want to delete ${count} items?`
+      : `Are you sure you want to delete "${itemName}"?`;
+    const ok = await confirm(label, { title: "Delete", kind: "warning" });
     if (!ok) return;
     try {
-      await invoke("delete_item", { path, isFolder });
-      const parentPath = path.substring(0, path.lastIndexOf("/"));
-      await loadDirectory(parentPath);
+      if (multiSelect) {
+        await deleteSelectedItems();
+      } else {
+        await invoke("delete_item", { path, isFolder });
+        const parentPath = path.substring(0, path.lastIndexOf("/"));
+        await loadDirectory(parentPath);
+      }
     } catch (e) {
       alert(String(e));
     }
@@ -125,12 +133,12 @@ export default function ContextMenu() {
         disabled={!clipboard}
       />
       <div className="mx-2 my-1 border-t border-zinc-700" />
-      <Item icon={Pencil} label="Rename" onClick={handleRename} />
-      <Item icon={Trash2} label="Delete" onClick={handleDelete} />
+      <Item icon={Pencil} label="Rename" onClick={handleRename} disabled={multiSelect} />
+      <Item icon={Trash2} label={multiSelect ? `Delete (${selectedNodePaths.length})` : "Delete"} onClick={handleDelete} />
       <div className="mx-2 my-1 border-t border-zinc-700" />
-      <Item icon={Monitor} label="Reveal in File Explorer" onClick={handleReveal} />
+      <Item icon={Monitor} label="Reveal in File Explorer" onClick={handleReveal} disabled={multiSelect} />
       <div className="mx-2 my-1 border-t border-zinc-700" />
-      <Item icon={Info} label="Properties" onClick={handleProperties} />
+      <Item icon={Info} label="Properties" onClick={handleProperties} disabled={multiSelect} />
     </div>
   );
 }

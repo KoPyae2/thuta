@@ -9,7 +9,7 @@ function WorkspacePanel() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const isLoading = useWorkspaceStore((s) => s.isLoading);
   const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
-  const clearSelectedNode = useWorkspaceStore((s) => s.clearSelectedNode);
+  const clearSelectedNodes = useWorkspaceStore((s) => s.clearSelectedNodes);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
 
@@ -33,10 +33,10 @@ function WorkspacePanel() {
   const handleTreeAreaClick = useCallback(
     (e: React.MouseEvent) => {
       if (e.target === e.currentTarget) {
-        clearSelectedNode();
+        clearSelectedNodes();
       }
     },
-    [clearSelectedNode]
+    [clearSelectedNodes]
   );
 
   return (

@@ -1,39 +1,47 @@
-import { useCallback } from "react";
-import { useWorkspaceStore } from "../../store/useWorkspaceStore";
+import { useCallback, useMemo } from "react";
+import { useWorkspaceStore, flattenVisibleTree } from "../../store/useWorkspaceStore";
 import TreeNode, { InlineCreateInput } from "./TreeNode";
 import ContextMenu from "./ContextMenu";
 
 export default function FileTree() {
   const fileTree = useWorkspaceStore((s) => s.fileTree);
-  const selectedNodePath = useWorkspaceStore((s) => s.selectedNodePath);
+  const selectedNodePaths = useWorkspaceStore((s) => s.selectedNodePaths);
   const inlineState = useWorkspaceStore((s) => s.inlineState);
   const toggleFolder = useWorkspaceStore((s) => s.toggleFolder);
   const setSelectedNode = useWorkspaceStore((s) => s.setSelectedNode);
+  const toggleSelectNode = useWorkspaceStore((s) => s.toggleSelectNode);
+  const rangeSelectNode = useWorkspaceStore((s) => s.rangeSelectNode);
   const selectFile = useWorkspaceStore((s) => s.selectFile);
   const openContextMenu = useWorkspaceStore((s) => s.openContextMenu);
   const rootPath = useWorkspaceStore(
     (s) =>
-      s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.path ?? null
+      s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.path?.replace(/\\/g, "/") ?? null
   );
 
+  const flatNodes = useMemo(() => flattenVisibleTree(fileTree), [fileTree]);
+
   const handleToggleFolder = useCallback(
-    (path: string) => {
-      toggleFolder(path);
-    },
+    (path: string) => { toggleFolder(path); },
     [toggleFolder]
   );
 
   const handleSelectNode = useCallback(
-    (path: string) => {
-      setSelectedNode(path);
-    },
+    (path: string) => { setSelectedNode(path); },
     [setSelectedNode]
   );
 
+  const handleToggleSelect = useCallback(
+    (path: string) => { toggleSelectNode(path); },
+    [toggleSelectNode]
+  );
+
+  const handleRangeSelect = useCallback(
+    (path: string, nodes: string[]) => { rangeSelectNode(path, nodes); },
+    [rangeSelectNode]
+  );
+
   const handleSelectFile = useCallback(
-    (path: string) => {
-      selectFile(path);
-    },
+    (path: string) => { selectFile(path); },
     [selectFile]
   );
 
@@ -71,10 +79,13 @@ export default function FileTree() {
             key={node.path}
             node={node}
             depth={0}
-            selectedNodePath={selectedNodePath}
+            selectedNodePaths={selectedNodePaths}
             inlineState={inlineState}
+            flatNodes={flatNodes}
             onToggleFolder={handleToggleFolder}
             onSelectNode={handleSelectNode}
+            onToggleSelect={handleToggleSelect}
+            onRangeSelect={handleRangeSelect}
             onSelectFile={handleSelectFile}
             onContextMenu={handleContextMenu}
           />

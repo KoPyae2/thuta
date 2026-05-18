@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export interface FileNode {
   name: string;
@@ -40,7 +41,8 @@ interface WorkspaceState {
   activeWorkspaceId: string | null;
   fileTree: FileNode[];
   activeFilePath: string | null;
-  selectedNodePath: string | null;
+  selectedNodePaths: string[];
+  lastClickedPath: string | null;
   inlineState: InlineState | null;
   contextMenu: ContextMenuState | null;
   clipboard: ClipboardState | null;
@@ -54,7 +56,9 @@ interface WorkspaceState {
   loadDirectory: (path: string) => Promise<void>;
   toggleFolder: (path: string) => Promise<void>;
   setSelectedNode: (path: string) => void;
-  clearSelectedNode: () => void;
+  toggleSelectNode: (path: string) => void;
+  rangeSelectNode: (path: string, flatNodes: string[]) => void;
+  clearSelectedNodes: () => void;
   selectFile: (path: string) => void;
   refreshWorkspace: () => Promise<void>;
   collapseAll: () => void;
@@ -65,6 +69,8 @@ interface WorkspaceState {
   openContextMenu: (payload: ContextMenuState) => void;
   closeContextMenu: () => void;
   setClipboard: (payload: ClipboardState | null) => void;
+  deleteSelectedItems: () => Promise<void>;
+  initFsWatcher: () => Promise<void>;
 }
 
 function findNodeInTree(
@@ -150,6 +156,34 @@ function dirname(p: string): string {
   return idx === -1 ? p : p.substring(0, idx);
 }
 
+export function flattenVisibleTree(nodes: FileNode[]): string[] {
+  const paths: string[] = [];
+  for (const node of nodes) {
+    paths.push(node.path);
+    if (node.isDir && node.expanded && node.children && node.children.length > 0) {
+      paths.push(...flattenVisibleTree(node.children));
+    }
+  }
+  return paths;
+}
+
+// --- File system watcher module-level state ---
+let fsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let fsUnlisten: (() => void) | null = null;
+const DEBOUNCE_MS = 300;
+
+async function startWatchingPath(store: ReturnType<typeof useWorkspaceStore.getState>) {
+  const activePath = store.activeWorkspaceId
+    ? store.workspaces.find((w) => w.id === store.activeWorkspaceId)?.path
+    : null;
+  if (!activePath) return;
+  try {
+    await invoke("watch_directory", { path: activePath });
+  } catch {
+    // watcher may fail silently
+  }
+}
+
 export const useWorkspaceStore = create<WorkspaceState>()(
   persist(
     (set, get) => ({
@@ -157,7 +191,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       activeWorkspaceId: null,
       fileTree: [],
       activeFilePath: null,
-      selectedNodePath: null,
+      selectedNodePaths: [],
+      lastClickedPath: null,
       inlineState: null,
       contextMenu: null,
       clipboard: null,
@@ -190,7 +225,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           activeWorkspaceId: id,
           fileTree: [],
           activeFilePath: null,
-          selectedNodePath: null,
+          selectedNodePaths: [],
+          lastClickedPath: null,
           inlineState: null,
           contextMenu: null,
           isLoading: true,
@@ -198,24 +234,29 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }));
 
         get().loadDirectory(normalized);
+        startWatchingPath(get()).catch(() => {});
       },
 
       switchWorkspace: async (id: string) => {
         const workspace = get().workspaces.find((w) => w.id === id);
         if (!workspace) return;
 
+        const wsPath = workspace.path.replace(/\\/g, "/");
+
         set({
           activeWorkspaceId: id,
           fileTree: [],
           activeFilePath: null,
-          selectedNodePath: null,
+          selectedNodePaths: [],
+          lastClickedPath: null,
           inlineState: null,
           contextMenu: null,
           isLoading: true,
           error: null,
         });
 
-        await get().loadDirectory(workspace.path);
+        await get().loadDirectory(wsPath);
+        startWatchingPath(get()).catch(() => {});
       },
 
       removeWorkspace: (id: string) => {
@@ -231,7 +272,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             activeWorkspaceId: nextActive,
             fileTree: nextActive ? state.fileTree : [],
             activeFilePath: nextActive ? state.activeFilePath : null,
-            selectedNodePath: nextActive ? state.selectedNodePath : null,
+            selectedNodePaths: nextActive ? state.selectedNodePaths : [],
+            lastClickedPath: null,
             inlineState: null,
             contextMenu: null,
           };
@@ -241,9 +283,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         if (activeWorkspaceId) {
           const active = workspaces.find((w) => w.id === activeWorkspaceId);
           if (active) {
-            get().loadDirectory(active.path);
+            get().loadDirectory(active.path.replace(/\\/g, "/"));
           }
         }
+        startWatchingPath(get()).catch(() => {});
       },
 
       loadDirectory: async (path: string) => {
@@ -266,6 +309,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
                 children,
                 loaded: true,
               })),
+              isLoading: false,
               error: null,
             };
           });
@@ -292,11 +336,43 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       },
 
       setSelectedNode: (path: string) => {
-        set({ selectedNodePath: path });
+        set({ selectedNodePaths: [path], lastClickedPath: path });
       },
 
-      clearSelectedNode: () => {
-        set({ selectedNodePath: null });
+      toggleSelectNode: (path: string) => {
+        set((state) => {
+          const has = state.selectedNodePaths.includes(path);
+          return {
+            selectedNodePaths: has
+              ? state.selectedNodePaths.filter((p) => p !== path)
+              : [...state.selectedNodePaths, path],
+            lastClickedPath: path,
+          };
+        });
+      },
+
+      rangeSelectNode: (path: string, flatNodes: string[]) => {
+        set((state) => {
+          const last = state.lastClickedPath;
+          if (!last || !flatNodes.includes(last)) {
+            return { selectedNodePaths: [path], lastClickedPath: path };
+          }
+          const a = flatNodes.indexOf(last);
+          const b = flatNodes.indexOf(path);
+          if (a === -1 || b === -1) {
+            return { selectedNodePaths: [path], lastClickedPath: path };
+          }
+          const start = Math.min(a, b);
+          const end = Math.max(a, b);
+          return {
+            selectedNodePaths: flatNodes.slice(start, end + 1),
+            lastClickedPath: path,
+          };
+        });
+      },
+
+      clearSelectedNodes: () => {
+        set({ selectedNodePaths: [], lastClickedPath: null });
       },
 
       selectFile: (path: string) => {
@@ -322,7 +398,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       collapseAll: () => {
         set((state) => ({
           fileTree: collapseAllNodes(state.fileTree),
-          selectedNodePath: null,
+          selectedNodePaths: [],
+          lastClickedPath: null,
           inlineState: null,
           contextMenu: null,
         }));
@@ -330,7 +407,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
 
       startInlineCreate: async (type: "file" | "folder") => {
         const {
-          selectedNodePath,
+          lastClickedPath,
+          selectedNodePaths,
           fileTree,
           activeWorkspaceId,
           workspaces,
@@ -339,16 +417,18 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         const activeWorkspace = workspaces.find(
           (w) => w.id === activeWorkspaceId
         );
-        const rootPath = activeWorkspace?.path ?? "";
+        const rootPath = activeWorkspace?.path?.replace(/\\/g, "/") ?? "";
 
+        // Use the last-clicked path (or first in selection) to determine parent
+        const targetPath = lastClickedPath ?? selectedNodePaths[0] ?? null;
         let parentPath: string;
 
-        if (selectedNodePath) {
-          const node = findNodeInTree(fileTree, selectedNodePath);
+        if (targetPath) {
+          const node = findNodeInTree(fileTree, targetPath);
           if (node?.isDir) {
-            parentPath = selectedNodePath;
+            parentPath = targetPath;
           } else {
-            parentPath = dirname(selectedNodePath);
+            parentPath = dirname(targetPath);
           }
         } else {
           parentPath = rootPath;
@@ -356,7 +436,6 @@ export const useWorkspaceStore = create<WorkspaceState>()(
 
         if (!parentPath) return;
 
-        // Ensure parent folder is loaded and expanded (unless it's the root)
         if (parentPath !== rootPath) {
           const parentNode = findNodeInTree(get().fileTree, parentPath);
           if (parentNode && parentNode.isDir) {
@@ -413,20 +492,25 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             await invoke("rename_item", { oldPath: targetPath, newPath });
           }
 
-          // Reload the relevant directory
           const reloadPath =
             type === "rename" ? dirname(targetPath) : targetPath;
           await get().loadDirectory(reloadPath);
 
-          // If we renamed the active file, update its path
-          if (type === "rename" && get().activeFilePath === targetPath) {
-            const parentDir = dirname(targetPath);
-            set({ activeFilePath: `${parentDir}/${name}` });
-          }
-          // If we renamed the selected node, update its path
-          if (type === "rename" && get().selectedNodePath === targetPath) {
-            const parentDir = dirname(targetPath);
-            set({ selectedNodePath: `${parentDir}/${name}` });
+          if (type === "rename") {
+            const newParentDir = dirname(targetPath);
+            const newPath = `${newParentDir}/${name}`;
+            if (get().activeFilePath === targetPath) {
+              set({ activeFilePath: newPath });
+            }
+            set((state) => ({
+              selectedNodePaths: state.selectedNodePaths.map((p) =>
+                p === targetPath ? newPath : p
+              ),
+              lastClickedPath:
+                state.lastClickedPath === targetPath
+                  ? newPath
+                  : state.lastClickedPath,
+            }));
           }
         } catch (e) {
           alert(String(e));
@@ -445,6 +529,50 @@ export const useWorkspaceStore = create<WorkspaceState>()(
 
       setClipboard: (payload: ClipboardState | null) => {
         set({ clipboard: payload });
+      },
+
+      deleteSelectedItems: async () => {
+        const paths = [...get().selectedNodePaths];
+        if (paths.length === 0) return;
+
+        const parents = new Set<string>();
+
+        try {
+          for (const p of paths) {
+            const node = findNodeInTree(get().fileTree, p);
+            await invoke("delete_item", { path: p, isFolder: node?.isDir ?? false });
+            parents.add(dirname(p));
+          }
+
+          for (const parent of parents) {
+            await get().loadDirectory(parent);
+          }
+        } catch (e) {
+          alert(String(e));
+        }
+
+        set({ selectedNodePaths: [], lastClickedPath: null });
+      },
+
+      initFsWatcher: async () => {
+        // Clean up previous listener
+        fsUnlisten?.();
+
+        const unlisten = await listen("fs-change", () => {
+          // Debounce: clear pending timer and start a new one
+          if (fsDebounceTimer) clearTimeout(fsDebounceTimer);
+          fsDebounceTimer = setTimeout(() => {
+            const state = useWorkspaceStore.getState();
+            if (!state.activeWorkspaceId) return;
+            // Use refreshWorkspace to reload the tree
+            state.refreshWorkspace();
+          }, DEBOUNCE_MS);
+        });
+
+        fsUnlisten = unlisten;
+
+        // Start watching current workspace if any
+        startWatchingPath(get());
       },
     }),
     {

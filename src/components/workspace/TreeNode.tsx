@@ -9,10 +9,13 @@ import {
 interface TreeNodeProps {
   node: FileNode;
   depth: number;
-  selectedNodePath: string | null;
+  selectedNodePaths: string[];
   inlineState: InlineState | null;
+  flatNodes: string[];
   onToggleFolder: (path: string) => void;
   onSelectNode: (path: string) => void;
+  onToggleSelect: (path: string) => void;
+  onRangeSelect: (path: string, flatNodes: string[]) => void;
   onSelectFile: (path: string) => void;
   onContextMenu: (
     e: React.MouseEvent,
@@ -100,17 +103,9 @@ export function InlineCreateInput({
       style={{ paddingLeft: `${paddingLeft}px` }}
     >
       {type === "file" ? (
-        <File
-          size={16}
-          className="mr-1.5 text-zinc-500 shrink-0"
-          strokeWidth={1.5}
-        />
+        <File size={16} className="mr-1.5 text-zinc-500 shrink-0" strokeWidth={1.5} />
       ) : (
-        <FolderOpen
-          size={16}
-          className="mr-1.5 text-amber-400/80 shrink-0"
-          strokeWidth={1.5}
-        />
+        <FolderOpen size={16} className="mr-1.5 text-amber-400/80 shrink-0" strokeWidth={1.5} />
       )}
       <input
         ref={inputRef}
@@ -183,37 +178,48 @@ function InlineRenameInput({
 const TreeNode = memo(function TreeNode({
   node,
   depth,
-  selectedNodePath,
+  selectedNodePaths,
   inlineState,
+  flatNodes,
   onToggleFolder,
   onSelectNode,
+  onToggleSelect,
+  onRangeSelect,
   onSelectFile,
   onContextMenu,
 }: TreeNodeProps) {
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
-      onSelectNode(node.path);
-      if (node.isDir) {
-        onToggleFolder(node.path);
+      if (e.ctrlKey || e.metaKey) {
+        onToggleSelect(node.path);
+      } else if (e.shiftKey) {
+        onRangeSelect(node.path, flatNodes);
       } else {
+        onSelectNode(node.path);
+      }
+      if (node.isDir && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        onToggleFolder(node.path);
+      } else if (!node.isDir) {
         onSelectFile(node.path);
       }
     },
-    [node.isDir, node.path, onSelectNode, onToggleFolder, onSelectFile]
+    [node, flatNodes, onToggleFolder, onSelectNode, onToggleSelect, onRangeSelect, onSelectFile]
   );
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      onSelectNode(node.path);
+      if (!selectedNodePaths.includes(node.path)) {
+        onSelectNode(node.path);
+      }
       onContextMenu(e, node.path, node.isDir);
     },
-    [node.isDir, node.path, onSelectNode, onContextMenu]
+    [node, selectedNodePaths, onSelectNode, onContextMenu]
   );
 
-  const isSelected = selectedNodePath === node.path;
+  const isSelected = selectedNodePaths.includes(node.path);
   const isRenaming =
     inlineState?.type === "rename" && inlineState.targetPath === node.path;
   const isCreateParent =
@@ -224,9 +230,7 @@ const TreeNode = memo(function TreeNode({
   const paddingLeft = depth * 16 + 8;
 
   if (isRenaming) {
-    return (
-      <InlineRenameInput currentName={node.name} depth={depth} />
-    );
+    return <InlineRenameInput currentName={node.name} depth={depth} />;
   }
 
   const fileIcon = node.isDir ? null : getFileIcon(node.name);
@@ -239,7 +243,7 @@ const TreeNode = memo(function TreeNode({
       <div
         className={`flex items-center h-7 cursor-pointer text-[13px] select-none ${
           isSelected
-            ? "bg-blue-500/20 text-white border-l-2 border-blue-500"
+            ? "bg-blue-500/20 text-white"
             : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
         }`}
         style={{ paddingLeft: `${paddingLeft}px` }}
@@ -273,11 +277,7 @@ const TreeNode = memo(function TreeNode({
             strokeWidth={1.5}
           />
         ) : (
-          <File
-            size={16}
-            className="mr-1.5 text-zinc-500 shrink-0"
-            strokeWidth={1.5}
-          />
+          <File size={16} className="mr-1.5 text-zinc-500 shrink-0" strokeWidth={1.5} />
         )}
         <span className="truncate">{node.name}</span>
       </div>
@@ -286,9 +286,7 @@ const TreeNode = memo(function TreeNode({
         <div>
           {isCreateParent && (
             <InlineCreateInput
-              type={
-                inlineState!.type === "create_file" ? "file" : "folder"
-              }
+              type={inlineState!.type === "create_file" ? "file" : "folder"}
               depth={depth + 1}
             />
           )}
@@ -299,10 +297,13 @@ const TreeNode = memo(function TreeNode({
                 key={child.path}
                 node={child}
                 depth={depth + 1}
-                selectedNodePath={selectedNodePath}
+                selectedNodePaths={selectedNodePaths}
                 inlineState={inlineState}
+                flatNodes={flatNodes}
                 onToggleFolder={onToggleFolder}
                 onSelectNode={onSelectNode}
+                onToggleSelect={onToggleSelect}
+                onRangeSelect={onRangeSelect}
                 onSelectFile={onSelectFile}
                 onContextMenu={onContextMenu}
               />
